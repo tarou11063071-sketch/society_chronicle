@@ -274,6 +274,8 @@ func select_tab(tab: String) -> void:
 			node = HomeTab.new()
 		"マップ":
 			node = MapTab.new("国土マップ")
+		"政治":
+			node = PoliticsTab.new(self)
 		"設定":
 			node = SettingsTab.new(self)
 		_:

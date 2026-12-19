@@ -342,6 +342,7 @@ func new_game(config_in: Dictionary, seed_value: int) -> void:
 	_gen_corporations()
 	_gen_nation_stats()
 	_gen_player()
+	Politics.init_all(self, rng)
 	var n: Dictionary = state["nation"]
 	add_log("%sの歴史が始まった（人口%s人・%d都市）" % [n["name"], UiTheme.fmt_num(int(n["population"])), state["cities"].size()])
 	state["history"]["chronicle"].append({"year": START_YEAR, "month": START_MONTH, "text": "%s建国。政体は%s。" % [n["name"], config["regime"]["preset"] if str(config["regime"]["preset"]) != "" else "カスタム"]})
@@ -726,6 +727,11 @@ func _avg_unemployment() -> float:
 
 
 func ruling_party() -> Dictionary:
+	var gov: Dictionary = state.get("government", {})
+	if gov.has("pm_party"):
+		for p in state.get("parties", []):
+			if int(p["id"]) == int(gov["pm_party"]):
+				return p
 	for p in state.get("parties", []):
 		if bool(p["is_ruling"]):
 			return p
@@ -764,16 +770,7 @@ func tick() -> void:
 	n["population"] = total_population()
 	n["unemployment"] = snappedf(_avg_unemployment(), 0.01)
 	n["gdp"] = int(float(n["gdp"]) * (1.0 + rng.randf_range(-0.004, 0.006) + float(n["inflation"]) / 1200.0))
-	n["approval"] = snappedf(clampf(float(n["approval"]) + rng.randf_range(-2.0, 2.0), 5.0, 95.0), 0.1)
-	n["debt"] = snappedf(maxf(0.0, float(n["debt"]) + float(n["gdp"]) * rng.randf_range(-0.001, 0.004)), 1.0)
-	var parties: Array = state["parties"]
-	if parties.size() > 1:
-		var ws := []
-		for p in parties:
-			ws.append(maxf(0.1, float(p["support"]) * (1.0 + rng.randf_range(-0.03, 0.03))))
-		var sp := _to_percent(ws)
-		for i in range(parties.size()):
-			parties[i]["support"] = sp[i]
+	Politics.monthly(self)
 	_monthly_events()
 	if new_year:
 		_yearly()
@@ -855,6 +852,7 @@ func load_from_string(text: String) -> String:
 	rng = RandomNumberGenerator.new()
 	rng.seed = int(d["seed"])
 	rng.state = str(d["rng_state"]).to_int()
+	Politics.ensure(self)
 	return ""
 
 
@@ -952,3 +950,4 @@ static func _normalize(d: Dictionary) -> void:
 		d["media"] = []
 	if typeof(d.get("map")) != TYPE_DICTIONARY:
 		d["map"] = {"terrain": "内陸", "land": [[0.04, 0.05], [0.96, 0.05], [0.96, 0.95], [0.04, 0.95]]}
+	Politics.normalize(d)

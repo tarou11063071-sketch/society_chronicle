@@ -22,6 +22,17 @@ func _initialize() -> void:
 	test_long_run()
 	test_save_load()
 	test_bad_files()
+	print("=== 第2回テスト ===")
+	test_cohorts()
+	test_catalog()
+	test_ratio_and_switches()
+	test_amend_repeal_sunset()
+	test_party_policies()
+	test_one_year_opinion()
+	test_ten_years_bills()
+	test_hundred_years_politics()
+	test_save_load_politics()
+	test_old_save()
 	# 画面のテストはノードの _ready が済んだ次のフレームで行う
 	_main = load("res://main.tscn").instantiate()
 	root.add_child(_main)
@@ -337,4 +348,384 @@ func test_ui_smoke() -> void:
 		for tab in ["ホーム", "マップ", "政治", "選挙", "経済", "企業", "仕事・人生", "犯罪", "メディア", "記録室", "設定"]:
 			main.select_tab(tab)
 		main.select_tab("ホーム")
+		test_politics_ui(main)
+		main.select_tab("ホーム")
 		main.advance_months(2)
+
+
+# --- 第2回 ---
+
+func _new(scale: String, seed_value: int) -> GameState:
+	var cfg := GameState.default_config()
+	GameState.apply_scale_preset(cfg, scale)
+	var g := GameState.new()
+	g.new_game(cfg, seed_value)
+	return g
+
+
+func _cohort_sum(g: GameState) -> int:
+	var n := 0
+	for co in g.state["citizens"]["cohorts"]:
+		n += int(co["pop"])
+	return n
+
+
+func _plain_policy(g: GameState) -> Dictionary:
+	for p in g.state["policy"]["catalog"]["tax"]:
+		if not p.has("opt") and not p.has("opt2"):
+			return p
+	return {}
+
+
+func test_cohorts() -> void:
+	print("- 市民コホート（人口の合計が一致）")
+	var g := _new("国", 2024)
+	var cos: Array = g.state["citizens"]["cohorts"]
+	check(cos.size() == g.state["cities"].size() * 21 and cos.size() <= 630, "コホート数＝都市×7年齢×3所得（%d）" % cos.size())
+	check(_cohort_sum(g) == int(g.state["nation"]["population"]), "コホート人口の合計＝人口（開始時）")
+	var keys := ["id", "city_id", "age", "income", "pop", "income_avg", "party_id", "interest", "satisfaction", "ideo_econ", "ideo_social"]
+	var ok := true
+	for co in cos:
+		for k in keys:
+			if not co.has(k):
+				ok = false
+	check(ok, "コホートの項目がそろう")
+	for i in range(24):
+		g.tick()
+	check(_cohort_sum(g) == int(g.state["nation"]["population"]), "コホート人口の合計＝人口（2年後）")
+
+
+func test_catalog() -> void:
+	print("- 政策カタログ（24分野・384本）")
+	var g := _new("県", 11)
+	var pol: Dictionary = g.state["policy"]
+	check(pol["fields"].size() == 24, "分野は24")
+	var total := 0
+	var all_ok := true
+	var both_dirs := true
+	var varied := true
+	for fid in pol["catalog"]:
+		var arr: Array = pol["catalog"][fid]
+		total += arr.size()
+		var has_p := false
+		var has_m := false
+		var first := ""
+		var same := true
+		for p in arr:
+			if int(p["dir"]) == 1:
+				has_p = true
+			elif int(p["dir"]) == -1:
+				has_m = true
+			for k in ["id", "name", "knob", "unit"]:
+				if typeof(p.get(k)) != TYPE_STRING or (k != "unit" and str(p[k]) == ""):
+					all_ok = false
+			for k in ["base", "std", "min", "max", "step"]:
+				if typeof(p.get(k)) != TYPE_FLOAT:
+					all_ok = false
+			if not (float(p["min"]) < float(p["max"]) and float(p["base"]) >= float(p["min"]) and float(p["base"]) <= float(p["max"]) and float(p["std"]) >= float(p["min"]) and float(p["std"]) <= float(p["max"]) and float(p["base"]) != float(p["std"]) and float(p["step"]) > 0.0):
+				all_ok = false
+				print("    値がおかしい: ", p["id"])
+			var nz := false
+			for k in p["effect"]:
+				if not PolicyMath.KEYS.has(k):
+					all_ok = false
+				if absf(float(p["effect"][k])) > 0.0:
+					nz = true
+			if not nz:
+				all_ok = false
+				print("    効果がすべて0: ", p["id"])
+			var sig := JSON.stringify(p["effect"])
+			if first == "":
+				first = sig
+			elif sig != first:
+				same = false
+		if not (has_p and has_m):
+			both_dirs = false
+		if same:
+			varied = false
+	check(total == 384, "政策は384本（%d）" % total)
+	check(both_dirs, "どの分野にも＋と−の両方がある")
+	check(all_ok, "全政策の項目が正しい")
+	check(varied, "どの分野でも効果が全部同じではない")
+
+
+func test_ratio_and_switches() -> void:
+	print("- r の式とスイッチ")
+	var g := _new("県", 12)
+	var p := _plain_policy(g)
+	check(not p.is_empty(), "オプションの無い政策がある")
+	var sw := PolicyMath.default_switches()
+	var std := float(p["std"])
+	var base := float(p["base"])
+	var c := PolicyMath.compute(p, std, 0, 0, sw)
+	var ok := true
+	for k in p["effect"]:
+		if absf(float(c["e"][k]) - float(p["effect"][k])) > 1e-9:
+			ok = false
+	check(ok and absf(float(c["r"]) - 1.0) < 1e-9, "value==std なら e==effect")
+	var half := PolicyMath.compute(p, (base + std) / 2.0, 0, 0, sw)
+	ok = true
+	for k in p["effect"]:
+		if absf(float(half["e"][k]) - 0.5 * float(p["effect"][k])) > 1e-9:
+			ok = false
+	check(ok, "中間の値なら0.5倍")
+	var big := {"base": 0.0, "std": 1.0, "min": -10.0, "max": 10.0, "step": 1.0}
+	check(absf(PolicyMath.ratio(big, 10.0) - 3.0) < 1e-9 and absf(PolicyMath.ratio(big, 0.0) - 0.1) < 1e-9 and absf(PolicyMath.ratio(big, -5.0) - 0.1) < 1e-9, "r は0.1〜3.0に収まる")
+	var sw2 := PolicyMath.default_switches()
+	sw2["funding"] = "歳出削減"
+	var any_spend: Dictionary = {}
+	for fid in g.state["policy"]["catalog"]:
+		for q in g.state["policy"]["catalog"][fid]:
+			if any_spend.is_empty() and absf(float(q["effect"].get("歳出", 0.0))) > 0.0 and not q.has("opt"):
+				any_spend = q
+	var cut := PolicyMath.compute(any_spend, float(any_spend["std"]), 0, 0, sw2)
+	check(float(cut["e"]["歳出"]) == 0.0, "財源=歳出削減なら歳出0")
+	var sw3 := PolicyMath.default_switches()
+	sw3["scope"] = "大都市先行"
+	var city := PolicyMath.compute(p, std, 0, 0, sw3)
+	ok = true
+	for k in PolicyMath.KEYS:
+		if absf(float(city["e"][k]) - 0.6 * float(c["e"][k])) > 1e-9:
+			ok = false
+	check(ok, "大都市先行なら×0.6")
+	var lim := PolicyMath.clamp_score({"支持": 99.0, "景気": -9.0})
+	check(float(lim["支持"]) == 15.0 and float(lim["景気"]) == -3.0 and float(lim["歳入"]) == 0.0, "スコアの上限")
+
+
+func _force_enact(g: GameState, pid: String, value: float, sw: Dictionary) -> Dictionary:
+	var b := Politics.submit_bill(g, pid, value, 0, 0, sw, "テスト", -1)
+	if b.has("error"):
+		return b
+	b["status"] = "可決"
+	b["stage"] = "成立"
+	b["votes"] = {"for": 1, "against": 0, "abstain": 0}
+	Politics.enact(g, b)
+	return b
+
+
+func test_amend_repeal_sunset() -> void:
+	print("- 改正は上書き・基準に戻すと廃止・サンセット")
+	var g := _new("県", 13)
+	var p := _plain_policy(g)
+	var pid: String = p["id"]
+	var en: Dictionary = g.state["policy"]["enacted"]
+	var b1 := _force_enact(g, pid, float(p["std"]), PolicyMath.default_switches())
+	check(not b1.has("error") and str(b1.get("kind", "")) == "新規" and en.has(pid), "新規で成立")
+	var v2 := PolicyMath.snap(p, float(p["base"]) + (float(p["std"]) - float(p["base"])) * 1.5)
+	var b2 := _force_enact(g, pid, v2, PolicyMath.default_switches())
+	var cnt := 0
+	for k in en:
+		if k == pid:
+			cnt += 1
+	check(str(b2.get("kind", "")) == "改正" and cnt == 1 and absf(float(en[pid]["value"]) - v2) < 1e-6, "改正しても記録は1つ（上書き）")
+	var b3 := _force_enact(g, pid, float(p["base"]), PolicyMath.default_switches())
+	check(str(b3.get("kind", "")) == "廃止" and not en.has(pid), "基準値に戻すと廃止")
+	check(Politics.submit_bill(g, pid, float(p["base"]), 0, 0, {}, "テスト", -1).has("error"), "施行されていない政策を基準値で出すとエラー")
+	# サンセット
+	var sw := PolicyMath.default_switches()
+	sw["sunset"] = true
+	_force_enact(g, pid, float(p["std"]), sw)
+	var t: Dictionary = g.state["time"]
+	var start := int(t["year"]) * 12 + int(t["month"]) - 1
+	var set_idx := func(idx: int) -> void:
+		t["year"] = idx / 12
+		t["month"] = idx % 12 + 1
+	set_idx.call(start + 59)
+	Politics._sunset(g)
+	check(en.has(pid), "59ヶ月ではまだ有効")
+	set_idx.call(start + 60)
+	Politics._sunset(g)
+	check(not en.has(pid), "60ヶ月でサンセット失効")
+	# 水準の上限
+	var fid := "welfare"
+	var plus := []
+	for q in g.state["policy"]["catalog"][fid]:
+		if int(q["dir"]) == 1:
+			plus.append(q)
+	var blocked := false
+	for q in plus:
+		var r := _force_enact(g, q["id"], float(q["max"]), PolicyMath.default_switches())
+		if r.has("error"):
+			blocked = true
+		check(int(g.state["policy"]["fields"][fid]["level"]) <= 3, "水準は+3以下")
+	check(int(g.state["policy"]["fields"][fid]["level"]) == 3 and blocked, "+3で同じ向きの新規は出せない")
+
+
+func test_party_policies() -> void:
+	print("- 政党の24分野の方針")
+	var g := _new("国", 14)
+	var ok := true
+	for p in g.state["parties"]:
+		var pol: Dictionary = p["policies"]
+		if pol.size() != 24:
+			ok = false
+		for fid in Politics.field_ids():
+			if typeof(pol.get(fid)) != TYPE_INT or int(pol[fid]) < -2 or int(pol[fid]) > 2:
+				ok = false
+		if p["factions"].size() < 2 or p["factions"].size() > 4 or not Politics.ATTITUDES.has(p["coalition_attitude"]):
+			ok = false
+	check(ok, "全政党が24分野を−2〜+2で持つ・派閥2〜4・連立態度")
+	var gov: Dictionary = g.state["government"]
+	check(gov["cabinet"].size() == 9, "内閣は首相＋8閣僚")
+	check(Politics.ruling_seats(g.state) * 2 > Politics.total_seats(g.state) or gov["coalition"].size() >= 1, "与党が決まる")
+
+
+func test_one_year_opinion() -> void:
+	print("- 1年後の支持率")
+	var g := _new("国", 15)
+	for i in range(12):
+		g.tick()
+	var a := float(g.state["nation"]["approval"])
+	check(a >= 0.0 and a <= 100.0, "内閣支持率0〜100")
+	var ok := true
+	for p in g.state["parties"]:
+		if float(p["support"]) < 0.0 or float(p["support"]) > 100.0:
+			ok = false
+	check(ok, "政党支持率0〜100")
+	check(absf(_support_sum(g) - 100.0) <= 1.0, "政党支持率の合計100±1")
+
+
+func test_ten_years_bills() -> void:
+	print("- 10年で法案が提出・決着する")
+	var g := _new("国", 16)
+	for i in range(120):
+		g.tick()
+	var bills: Array = g.state["policy"]["bills"]
+	var h: Array = g.state["history"]["policies"]
+	var decided := 0
+	for b in bills:
+		if b["status"] != "審議中":
+			decided += 1
+	check(int(g.state["policy"]["next_bill_id"]) > 10, "法案が提出された（%d件）" % (int(g.state["policy"]["next_bill_id"]) - 1))
+	check(decided > 0, "決着した法案がある")
+	check(h.size() > 0, "history.policies に記録がある（%d件）" % h.size())
+	var ok := true
+	for b in bills:
+		var p := Politics.find_policy(g.state, b["policy_id"])
+		if str(b["title"]) != str(p.get("name", "?")) + "法案":
+			ok = false
+	check(ok, "法案名＝政策名＋「法案」")
+	print("  10年: 提出%d件・記録%d件・施行中%d本" % [int(g.state["policy"]["next_bill_id"]) - 1, h.size(), g.state["policy"]["enacted"].size()])
+
+
+func _has_nan(v) -> bool:
+	match typeof(v):
+		TYPE_FLOAT:
+			return is_nan(v) or is_inf(v)
+		TYPE_DICTIONARY:
+			for k in v:
+				if _has_nan(v[k]):
+					return true
+		TYPE_ARRAY:
+			for x in v:
+				if _has_nan(x):
+					return true
+	return false
+
+
+func test_hundred_years_politics() -> void:
+	print("- 100年の政治（NaNなし・上限内・予算は毎年）")
+	var g := _new("国", 17)
+	var level_ok := true
+	var budget_years := 0
+	var last_year := int(g.state["policy"]["budget"]["year"])
+	for i in range(1200):
+		g.tick()
+		var y := int(g.state["policy"]["budget"]["year"])
+		if y != last_year:
+			last_year = y
+			budget_years += 1
+		if i % 12 == 0:
+			for f in g.state["policy"]["fields"].values():
+				if int(f["level"]) < -3 or int(f["level"]) > 3:
+					level_ok = false
+	check(not _has_nan(g.state), "state に NaN なし")
+	var sc: Dictionary = g.state["policy"]["score"]
+	var ok := true
+	for k in PolicyMath.KEYS:
+		if absf(float(sc[k])) > float(PolicyMath.LIMITS[k]) + 1e-9:
+			ok = false
+	check(ok, "スコアは上限内")
+	check(level_ok, "分野の水準は±3以内")
+	check(budget_years == 100, "予算は毎年編成（%d回）" % budget_years)
+	check(g.state["policy"]["budget_history"].size() == 100, "予算の記録")
+	check(_cohort_sum(g) == int(g.state["nation"]["population"]), "100年後もコホート人口＝人口")
+	print("  100年: 記録%d件・施行中%d本・支持率%.1f%%" % [g.state["history"]["policies"].size(), g.state["policy"]["enacted"].size(), float(g.state["nation"]["approval"])])
+
+
+func test_save_load_politics() -> void:
+	print("- セーブ→ロード（カタログ・施行中・スコア）")
+	var g := _new("県", 18)
+	for i in range(120):
+		g.tick()
+	var p := _plain_policy(g)
+	_force_enact(g, p["id"], float(p["std"]), PolicyMath.default_switches())
+	var h := GameState.new()
+	check(h.load_from_string(g.to_json_string()) == "", "読み込める")
+	check(deep_diff(g.state["policy"], h.state["policy"], "policy") == "", "policy（カタログ・施行中・スコア・法案・予算）が同じ" + deep_diff(g.state["policy"], h.state["policy"], "policy"))
+	check(deep_diff(g.state, h.state, "state") == "", "state全体が同じ" + deep_diff(g.state, h.state, "state"))
+	for i in range(24):
+		g.tick()
+		h.tick()
+	check(deep_diff(g.state, h.state, "state") == "", "ロード後2年進めても同じ" + deep_diff(g.state, h.state, "state"))
+
+
+func test_old_save() -> void:
+	print("- 第1回のセーブを読み込める")
+	var g := _new("県", 19)
+	var d: Dictionary = JSON.parse_string(g.to_json_string())
+	d.erase("citizens")
+	d.erase("government")
+	for k in ["fields", "catalog", "enacted", "score", "bills", "next_bill_id", "budget_history", "news", "alloc"]:
+		d["policy"].erase(k)
+	d["policy"]["budget"] = {"total": 0}
+	for p in d["parties"]:
+		for k in ["policies", "members", "factions", "coalition_attitude"]:
+			p.erase(k)
+	d["history"].erase("policies")
+	var h := GameState.new()
+	var err := h.load_from_string(JSON.stringify(d))
+	check(err == "", "第1回形式のセーブを読み込める: " + err)
+	if err == "":
+		check(h.state["policy"]["catalog"].size() == 24 and h.state["citizens"]["cohorts"].size() > 0, "足りない項目が補われる")
+		check(_cohort_sum(h) == int(h.state["nation"]["population"]), "補ったコホートの人口＝人口")
+		for i in range(12):
+			h.tick()
+		check(not _has_nan(h.state), "補ったあと1年進めてもNaNなし")
+
+
+func test_politics_ui(main) -> void:
+	print("- 政治タブと法案提出の画面")
+	main.select_tab("政治")
+	var tab = main._tab_node
+	check(tab is PoliticsTab, "政治タブが開く")
+	if not (tab is PoliticsTab):
+		return
+	for t in PoliticsTab.SUBTABS:
+		tab.select_sub(t)
+	var s: Dictionary = main.game.state
+	var pid := "tax_p01"
+	var dlg: BillDialog = tab.open_bill_dialog(pid)
+	check(dlg.policy.get("id", "") == pid, "政策を選んだ状態で開ける")
+	var p := Politics.find_policy(s, pid)
+	dlg.set_value(float(p["std"]))
+	var pv := dlg.preview_result()
+	check(pv.get("kind", "") == "新規" and pv["delta"].size() == 10, "プレビューは10指標")
+	s["player"]["office"] = "議員"
+	var before := Politics.pending_bills(s).size()
+	var res := dlg.submit()
+	check(not res.has("error") and Politics.pending_bills(s).size() == before + 1, "議員なら提出できる " + str(res.get("error", "")))
+	s["player"]["office"] = ""
+	var dlg2: BillDialog = tab.open_bill_dialog("")
+	dlg2.submit()
+	check(true, "議員でなければ働きかけ（失敗しても例外なし）")
+	if is_instance_valid(dlg2):
+		dlg2.queue_free()
+	PoliticsTab.current_sub = "予算"
+	s["player"]["office"] = "財務大臣"
+	main.select_tab("政治")
+	main._tab_node._save_alloc()
+	check(typeof(s["policy"].get("player_alloc")) == TYPE_DICTIONARY and s["policy"]["player_alloc"].size() == 24, "財務大臣なら配分を編集できる")
+	s["player"]["office"] = ""
+	s["policy"].erase("player_alloc")
+	PoliticsTab.current_sub = "概要"
